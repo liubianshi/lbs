@@ -60,6 +60,77 @@ delayedAssign("LOG", logger_factory("Cache"))
 #' # Use RDS instead of qs
 #' data_rds <- cache_result(data.frame(x = 1:5, y = letters[1:5]), "my_data.rds")
 #' }
+# Walk upward from `dir` to locate the enclosing Git repository root (supports
+# both standard `.git/` directories and worktree `.git` files).
+.find_git_root <- function(dir) {
+  cur <- fs::path_abs(dir)
+  repeat {
+    if (fs::file_exists(fs::path(cur, ".git"))) {
+      return(cur)
+    }
+    parent <- fs::path_dir(cur)
+    if (identical(as.character(parent), as.character(cur))) {
+      return(NULL)
+    }
+    cur <- parent
+  }
+}
+
+#' Resolve the cache directory for a working directory
+#'
+#' When the environment variable `ECON_DATA_CACHE_ROOT` is set and non-empty,
+#' maps `dir` to `<ECON_DATA_CACHE_ROOT>/<repo>/<relpath>` (anchored at the
+#' enclosing Git repository root; repo root itself maps to `_root`). Outside a
+#' Git repository, maps under `_external/<relpath>`. When `ECON_DATA_CACHE_ROOT`
+#' is unset or empty, returns `file.path(dir, "cache")`, preserving the
+#' traditional local-cache layout.
+#'
+#' @param dir Character scalar. Target working or module directory. Defaults to
+#'   `getwd()`.
+#' @return An `fs_path` pointing to the resolved cache directory.
+#' @export
+cache_dir <- function(dir = getwd()) {
+  root <- Sys.getenv("ECON_DATA_CACHE_ROOT", unset = "")
+  dir_abs <- fs::path_abs(dir)
+  if (!nzchar(root)) {
+    return(fs::path(dir_abs, "cache"))
+  }
+  root_abs <- fs::path_abs(fs::path_expand(root))
+  git_root <- .find_git_root(dir_abs)
+  if (!is.null(git_root)) {
+    rel <- fs::path_rel(dir_abs, start = git_root)
+    sub_dir <- if (identical(as.character(rel), ".")) "_root" else rel
+    return(fs::path(root_abs, fs::path_file(git_root), sub_dir))
+  }
+  home <- fs::path_abs(fs::path_expand("~"))
+  dir_chr <- as.character(dir_abs)
+  home_chr <- paste0(as.character(home), "/")
+  if (startsWith(dir_chr, home_chr)) {
+    rel <- substr(dir_chr, nchar(home_chr) + 1L, nchar(dir_chr))
+  } else {
+    rel <- sub("^/+", "", dir_chr)
+  }
+  return(fs::path(root_abs, "_external", rel))
+}
+
+#' Resolve the full path of a cache file
+#'
+#' Bare filenames (without a directory component) are placed inside
+#' [cache_dir(dir)][cache_dir]; paths that already include a directory component
+#' are returned as-is.
+#'
+#' @param filename Character scalar. Cache file name or explicit path.
+#' @param dir Character scalar. Reference directory passed to [cache_dir()].
+#'   Defaults to `getwd()`.
+#' @return An `fs_path` to the cache file.
+#' @export
+cache_path <- function(filename, dir = getwd()) {
+  if (fs::path_dir(filename) == ".") {
+    return(fs::path(cache_dir(dir), fs::path_file(filename)))
+  }
+  return(fs::path(filename))
+}
+
 #' @export
 cache_result <- function(expressions, filename, update = FALSE) {
   if (grepl("\\.rds$", filename, ignore.case = TRUE)) {
@@ -71,11 +142,7 @@ cache_result <- function(expressions, filename, update = FALSE) {
     writefile <- qfns$write
   }
 
-  path <- if (fs::path_dir(filename) == ".") {
-    fs::path("cache", fs::path_file(filename))
-  } else {
-    filename
-  }
+  path <- cache_path(filename)
   if (fs::is_link(path)) path <- fs::link_path(path)
 
   if (fs::file_exists(path) && !isTRUE(update)) {

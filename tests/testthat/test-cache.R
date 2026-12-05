@@ -113,3 +113,38 @@ test_that("cache_fn uses '.update' when original function already has 'update'",
     })
   })
 })
+
+test_that("cache_dir and cache_path fall back to local cache/ when ECON_DATA_CACHE_ROOT is unset", {
+  withr::with_tempdir({
+    withr::with_envvar(c(ECON_DATA_CACHE_ROOT = ""), {
+      expect_equal(as.character(cache_dir()), as.character(fs::path(fs::path_abs("."), "cache")))
+      expect_equal(as.character(cache_path("a.qs2")), as.character(fs::path(fs::path_abs("."), "cache", "a.qs2")))
+      expect_equal(as.character(cache_path("sub/a.qs2")), "sub/a.qs2")
+    })
+  })
+})
+
+test_that("cache_dir and cache_result redirect under ECON_DATA_CACHE_ROOT for git repos", {
+  withr::with_tempdir({
+    root <- fs::path_abs("ext_cache")
+    repo <- fs::path_abs("my_paper")
+    exp1 <- fs::path(repo, "experiments", "01_base")
+    exp2 <- fs::path(repo, "experiments", "02_alt")
+    fs::dir_create(fs::path(repo, ".git"))
+    fs::dir_create(exp1)
+    fs::dir_create(exp2)
+
+    withr::with_envvar(c(ECON_DATA_CACHE_ROOT = as.character(root)), {
+      expect_equal(as.character(cache_dir(repo)), as.character(fs::path(root, "my_paper", "_root")))
+      expect_equal(as.character(cache_dir(exp1)), as.character(fs::path(root, "my_paper", "experiments", "01_base")))
+      expect_false(identical(as.character(cache_path("x.rds", exp1)), as.character(cache_path("x.rds", exp2))))
+
+      withr::with_dir(exp1, {
+        val <- cache_result(list(k = 123L), "sample.rds")
+        expect_equal(val, list(k = 123L))
+        expect_false(fs::dir_exists(fs::path(exp1, "cache")))
+        expect_true(fs::file_exists(fs::path(root, "my_paper", "experiments", "01_base", "sample.rds")))
+      })
+    })
+  })
+})
